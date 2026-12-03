@@ -1,0 +1,12 @@
+0000000000000000000000000000000000000000 0ae3e7f98619be9beb083895fc7b1a7bc84058aa ivan <ivan@zanoth> 1790345612 -0300	clone: from https://github.com/near-examples/NFT.git
+0ae3e7f98619be9beb083895fc7b1a7bc84058aa 3349c42ceca6ea7a0862575382f5fde83528467a Ivan Cilento <26232888@proton.me> 1796262595 -0300	commit: nft-marketplace contract
+3349c42ceca6ea7a0862575382f5fde83528467a c863dbb323ae16446c6b7dc5c907647a1b93c8e3 Ivan Cilento <26232888@proton.me> 1796262837 -0300	commit: chore: track Cargo.lock
+c863dbb323ae16446c6b7dc5c907647a1b93c8e3 9baf336d96dbcbe461c77524482e379ebffb006c Ivan Cilento <26232888@proton.me> 1796263091 -0300	commit: chore(Cargo.toml): metadata added
+9baf336d96dbcbe461c77524482e379ebffb006c 601d5fdff6f81c629ce51859cc507b7953dab9e0 Ivan Cilento <26232888@proton.me> 1796263126 -0300	commit (amend): chore: configure reproducible NEAR build
+601d5fdff6f81c629ce51859cc507b7953dab9e0 7656c50e6916bfc264317f9bc4ca9757c793fede Ivan Cilento <26232888@proton.me> 1796263237 -0300	commit (amend): chore: configure reproducible NEAR build
+7656c50e6916bfc264317f9bc4ca9757c793fede 32e7378f3215bcfdb25112f88e1cff1b48817a5f Ivan Cilento <26232888@proton.me> 1796263264 -0300	commit (amend): chore: configure reproducible NEAR build
+32e7378f3215bcfdb25112f88e1cff1b48817a5f 413e7d6e6fec65127d2da723cd7c418af9e79ea8 Ivan Cilento <26232888@proton.me> 1796263417 -0300	commit (amend): chore: configure reproducible NEAR build
+413e7d6e6fec65127d2da723cd7c418af9e79ea8 e483163bd2643c1ff8a827258d4dfa5b216d5040 Ivan Cilento <26232888@proton.me> 1796263608 -0300	commit: chore: update reproducible build metadata
+e483163bd2643c1ff8a827258d4dfa5b216d5040 be6b17954a9820a5e9467c6386307d6c072b1d87 Ivan Cilento <26232888@proton.me> 1796263874 -0300	commit: chore: publish NEAR smart contract
+be6b17954a9820a5e9467c6386307d6c072b1d87 be6b17954a9820a5e9467c6386307d6c072b1d87 Ivan Cilento <26232888@proton.me> 1796263878 -0300	Branch: renamed refs/heads/master to refs/heads/main
+be6b17954a9820a5e9467c6386307d6c072b1d87 4f824471d0b85cad2a6e88dc6650f1954b5195d8 Ivan Cilento <26232888@proton.me> 1796264086 -0300	commit: chore(ignore): .env
