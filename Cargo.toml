@@ -9,10 +9,10 @@ repository = "https://github.com/izanoth/zanothartworks-contract"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-near-sdk = "5.5.0"
+near-sdk = { version = "5.5.0" }
 near-contract-standards = "5.5.0"
 borsh = "1.8.1"
-schemars = "0.8"
+schemars = { version = "0.8.22", features = ["impl_json_schema"] }
 
 [dev-dependencies]
 near-sdk = { version = "5.5.0", features = ["unit-testing"] }

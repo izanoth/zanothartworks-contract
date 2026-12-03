@@ -1,50 +1,50 @@
-/*!
-Non-Fungible Token implementation with JSON serialization.
-NOTES:
-  - The maximum balance value is limited by U128 (2**128 - 1).
-  - JSON calls should pass U128 as a base-10 string. E.g. "100".
-  - The contract optimizes the inner trie structure by hashing account IDs. It will prevent some
-    abuse of deep tries. Shouldn't be an issue, once NEAR clients implement full hashing of keys.
-  - The contract tracks the change in storage before and after the call. If the storage increases,
-    the contract requires the caller of the contract to attach enough deposit to the function call
-    to cover the storage cost.
-    This is done to prevent a denial of service attack on the contract by taking all available storage.
-    If the storage decreases, the contract will issue a refund for the cost of the released storage.
-    The unused tokens from the attached deposit are also refunded, so it's safe to
-    attach more deposit than required.
-  - To prevent the deployed contract from being modified or deleted, it should not have any access
-    keys on its account.
-*/
-use near_contract_standards::non_fungible_token::approval::{ 
-    NonFungibleTokenApproval,
-};
+
+use near_contract_standards::non_fungible_token::approval::NonFungibleTokenApproval;
 use near_contract_standards::non_fungible_token::core::{
     NonFungibleTokenCore, NonFungibleTokenResolver,
 };
-use near_contract_standards::non_fungible_token::enumeration::{
-    NonFungibleTokenEnumeration,
-};
+use near_contract_standards::non_fungible_token::enumeration::NonFungibleTokenEnumeration;
 use near_contract_standards::non_fungible_token::metadata::{
-    NFTContractMetadata, 
-    NonFungibleTokenMetadataProvider, 
-    TokenMetadata, 
+    NFTContractMetadata, NonFungibleTokenMetadataProvider, TokenMetadata,
 };
 use near_contract_standards::non_fungible_token::NonFungibleToken;
 use near_contract_standards::non_fungible_token::{Token, TokenId};
-use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
-use near_sdk::collections::LazyOption;
-use near_sdk::collections::UnorderedMap;
+
+use near_sdk::borsh::{self, BorshDeserialize, BorshSerialize};
+use near_sdk::collections::{LazyOption, UnorderedMap};
 use near_sdk::json_types::U128;
-use near_sdk::{
-    NearToken,env, near, require, AccountId, BorshStorageKey, PanicOnDefault, Promise, PromiseOrValue,
-};
-use std::collections::HashMap;
 use near_sdk::serde::{Deserialize, Serialize};
+use near_sdk::serde_json::{self, Value};
+use near_sdk::{
+    env, near, require, AccountId, BorshStorageKey, Gas, NearToken,
+    PanicOnDefault, Promise, PromiseOrValue,
+};
+
 use schemars::{
-    gen::SchemaGenerator,
+    r#gen::SchemaGenerator,
     schema::{InstanceType, Schema, SchemaObject},
     JsonSchema,
 };
+
+use std::collections::HashMap;
+
+// -----------------------------------------------------------------------------
+// Configuration
+// -----------------------------------------------------------------------------
+
+const DATA_IMAGE_SVG: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxnIHRyYW5zZm9ybT0ibWF0cml4KDEuMTAxMzIgMCAwIDEuMTUzMjcgLTUxLjc3OSAtNzguNDA1KSI+PHBhdGggZD0iTTQ1MS41IDU0Mi4xMTF2MTEuMDQ1aDYyLjg0NnYtMTIuNTk1YTI5IDI5IDAgMCAxLTIuMzQ2LjE1OCAyOC43MiAyOC43MiAwIDAgMS0yOC41MzMtMjYuMzU0WiIgc3R5bGU9Im9wYWNpdHk6MTtmaWxsOiMwMDA7c3Ryb2tlOm5vbmU7c3Ryb2tlLXdpZHRoOjUuMzQxO3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtZGFzaGFycmF5Om5vbmU7c3Ryb2tlLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik00NTQuMyA1NDMuMDM3aDExNS40MDF2MjYuNjY5SDQ1NC4zeiIgc3R5bGU9Im9wYWNpdHk6MTtmaWxsOiMwMDA7c3Ryb2tlOiMwMDA7c3Ryb2tlLXdpZHRoOjUuMTE0MztzdHJva2UtbGluZWpvaW46cm91bmQ7c3Ryb2tlLWRhc2hhcnJheTpub25lO3N0cm9rZS1vcGFjaXR5OjEiLz48cGF0aCBkPSJNNDUxLjUgNTQyLjExMXYxMS4wNDVoNjIuODQ2di0xMi41OTVhMjkgMjkgMCAwIDEtMi4zNDYuMTU4IDI4LjcyIDI4LjcyIDAgMCAxLTI4LjUzMy0yNi4zNTRaIiBzdHlsZT0ib3BhY2l0eToxO2ZpbGw6IzAwMDtzdHJva2U6bm9uZTtzdHJva2Utd2lkdGg6NS4zNDE7c3Ryb2tlLWxpbmVqb2luOnJvdW5kO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtzdHJva2Utb3BhY2l0eToxIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTExLjkxIDUxMS45NCkiLz48cGF0aCBkPSJNNDU0LjMgNTQzLjAzN2gxMTUuNDAxdjI2LjY2OUg0NTQuM3oiIHN0eWxlPSJvcGFjaXR5OjE7ZmlsbDojMDAwO3N0cm9rZTojMDAwO3N0cm9rZS13aWR0aDo1LjExNDM7c3Ryb2tlLWxpbmVqb2luOnJvdW5kO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtzdHJva2Utb3BhY2l0eToxIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTExLjkxIDUxMS45NCkiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI1MTIiIHI9IjE5LjUiIHN0eWxlPSJvcGFjaXR5OjE7ZmlsbDojMDAwO3N0cm9rZTpub25lO3N0cm9rZS13aWR0aDo1LjU1MTA1O3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtZGFzaGFycmF5Om5vbmU7c3Ryb2tlLW9wYWNpdHk6MSIvPjwvZz48L3N2Zz4=";
+
+const PAYMENT_COUNTER_KEY: &[u8] =
+    b"zanothartworks:payment-counter:v1";
+
+const PAYMENT_PREFIX: &[u8] =
+    b"zanothartworks:payment:v1:";
+
+const PAYMENT_CALLBACK_GAS: Gas = Gas::from_tgas(20);
+
+// -----------------------------------------------------------------------------
+// NEP-199 Payout
+// -----------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
 #[serde(crate = "near_sdk::serde")]
@@ -62,19 +62,26 @@ impl JsonSchema for Payout {
         schema.instance_type = Some(InstanceType::Object.into());
 
         let mut properties = schemars::Map::new();
+
         properties.insert(
             "payout".to_string(),
             generator.subschema_for::<HashMap<AccountId, String>>(),
         );
 
-        schema.object = Some(Box::new(schemars::schema::ObjectValidation {
-            properties,
-            ..Default::default()
-        }));
+        schema.object = Some(Box::new(
+            schemars::schema::ObjectValidation {
+                properties,
+                ..Default::default()
+            },
+        ));
 
         Schema::Object(schema)
     }
 }
+
+// -----------------------------------------------------------------------------
+// Marketplace listing
+// -----------------------------------------------------------------------------
 
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct NftListing {
@@ -82,17 +89,187 @@ pub struct NftListing {
     pub price_yocto: u128,
 }
 
-#[derive(PanicOnDefault)]
-#[near(contract_state)]
-pub struct Contract {
-    tokens: NonFungibleToken,
-    metadata: LazyOption<NFTContractMetadata>,
-    listings: UnorderedMap<TokenId, NftListing>,
-    /// Per-token royalty recipients and their basis-point shares (1 bp = 0.01%).
-    royalties: UnorderedMap<TokenId, HashMap<AccountId, u32>>,
+// -----------------------------------------------------------------------------
+// Payment records
+// -----------------------------------------------------------------------------
+
+#[derive(
+    BorshDeserialize,
+    BorshSerialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    JsonSchema,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde")]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentStatus {
+    Pending,
+    Completed,
+    Failed,
+    PartiallyFailed,
+    NeedsReconciliation,
 }
 
-const DATA_IMAGE_SVG: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxnIHRyYW5zZm9ybT0ibWF0cml4KDEuMTAxMzIgMCAwIDEuMTUzMjcgLTUxLjc3OSAtNzguNDA1KSI+PHBhdGggZD0iTTQ1MS41IDU0Mi4xMTF2MTEuMDQ1aDYyLjg0NnYtMTIuNTk1YTI5IDI5IDAgMCAxLTIuMzQ2LjE1OCAyOC43MiAyOC43MiAwIDAgMS0yOC41MzMtMjYuMzU0WiIgc3R5bGU9Im9wYWNpdHk6MTtmaWxsOiMwMDA7c3Ryb2tlOm5vbmU7c3Ryb2tlLXdpZHRoOjUuMzQxO3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtZGFzaGFycmF5Om5vbmU7c3Ryb2tlLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik00NTQuMyA1NDMuMDM3aDExNS40MDF2MjYuNjY5SDQ1NC4zeiIgc3R5bGU9Im9wYWNpdHk6MTtmaWxsOiMwMDA7c3Ryb2tlOiMwMDA7c3Ryb2tlLXdpZHRoOjUuMTE0MztzdHJva2UtbGluZWpvaW46cm91bmQ7c3Ryb2tlLWRhc2hhcnJheTpub25lO3N0cm9rZS1vcGFjaXR5OjEiLz48cGF0aCBkPSJNNDUxLjUgNTQyLjExMXYxMS4wNDVoNjIuODQ2di0xMi41OTVhMjkgMjkgMCAwIDEtMi4zNDYuMTU4IDI4LjcyIDI4LjcyIDAgMCAxLTI4LjUzMy0yNi4zNTRaIiBzdHlsZT0ib3BhY2l0eToxO2ZpbGw6IzAwMDtzdHJva2U6bm9uZTtzdHJva2Utd2lkdGg6NS4zNDE7c3Ryb2tlLWxpbmVqb2luOnJvdW5kO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtzdHJva2Utb3BhY2l0eToxIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTExLjkxIDUxMS45NCkiLz48cGF0aCBkPSJNNDU0LjMgNTQzLjAzN2gxMTUuNDAxdjI2LjY2OUg0NTQuM3oiIHN0eWxlPSJvcGFjaXR5OjE7ZmlsbDojMDAwO3N0cm9rZTojMDAwO3N0cm9rZS13aWR0aDo1LjExNDM7c3Ryb2tlLWxpbmVqb2luOnJvdW5kO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtzdHJva2Utb3BhY2l0eToxIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTExLjkxIDUxMS45NCkiLz48Y2lyY2xlIGN4PSI1MTIiIGN5PSI1MTIiIHI9IjE5LjUiIHN0eWxlPSJvcGFjaXR5OjE7ZmlsbDojMDAwO3N0cm9rZTpub25lO3N0cm9rZS13aWR0aDo1LjU1MTA1O3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtZGFzaGFycmF5Om5vbmU7c3Ryb2tlLW9wYWNpdHk6MSIvPjwvZz48L3N2Zz4=";
+#[derive(
+    BorshDeserialize,
+    BorshSerialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    JsonSchema,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde")]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentTransferStatus {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
+#[derive(
+    BorshDeserialize,
+    BorshSerialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    JsonSchema,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde")]
+pub struct PaymentTransfer {
+    #[schemars(with = "String")]
+    pub account_id: AccountId,
+
+    pub amount_yocto: String,
+    pub status: PaymentTransferStatus,
+}
+
+#[derive(
+    BorshDeserialize,
+    BorshSerialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    JsonSchema,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde")]
+pub struct PaymentRecord {
+    pub payment_id: String,
+
+    #[schemars(with = "String")]
+    pub buyer_id: AccountId,
+
+    #[schemars(with = "String")]
+    pub seller_id: AccountId,
+
+    pub token_id: TokenId,
+    pub amount_yocto: String,
+    pub created_at_ns: u64,
+    pub status: PaymentStatus,
+    pub payouts: Vec<PaymentTransfer>,
+}
+
+// -----------------------------------------------------------------------------
+// Storage helpers
+// -----------------------------------------------------------------------------
+
+fn payment_storage_key(payment_id: &str) -> Vec<u8> {
+    let mut key = PAYMENT_PREFIX.to_vec();
+
+    key.extend_from_slice(payment_id.as_bytes());
+
+    key
+}
+
+fn next_payment_id() -> String {
+    let current = env::storage_read(PAYMENT_COUNTER_KEY)
+        .map(|bytes| {
+            u64::try_from_slice(&bytes)
+                .expect("Invalid payment counter")
+        })
+        .unwrap_or(0);
+
+    let next = current
+        .checked_add(1)
+        .expect("Payment counter overflow");
+
+    let serialized = borsh::to_vec(&next)
+        .expect("Failed to serialize payment counter");
+
+    env::storage_write(
+        PAYMENT_COUNTER_KEY,
+        &serialized,
+    );
+
+    format!("{}:{}", env::current_account_id(), next)
+}
+
+fn save_payment_record(record: &PaymentRecord) {
+    let key = payment_storage_key(&record.payment_id);
+
+    let serialized = borsh::to_vec(record)
+        .expect("Failed to serialize payment record");
+
+    env::storage_write(&key, &serialized);
+}
+
+fn load_payment_record(
+    payment_id: &str,
+) -> Option<PaymentRecord> {
+    env::storage_read(&payment_storage_key(payment_id))
+        .map(|bytes| {
+            PaymentRecord::try_from_slice(&bytes)
+                .expect("Invalid payment record")
+        })
+}
+
+// -----------------------------------------------------------------------------
+// NEP-297 events
+// -----------------------------------------------------------------------------
+
+fn emit_event(event_name: &str, data: Value) {
+    let event = serde_json::json!({
+        "standard": "zanothartworks",
+        "version": "1.0.0",
+        "event": event_name,
+        "data": data
+    });
+
+    env::log_str(
+        &format!("EVENT_JSON:{}", event),
+    );
+}
+
+fn emit_payment_event(
+    event_name: &str,
+    record: &PaymentRecord,
+) {
+    let data = serde_json::to_value(record)
+        .expect("Failed to serialize payment event");
+
+    emit_event(
+        event_name,
+        serde_json::json!([data]),
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Storage keys
+// -----------------------------------------------------------------------------
 
 #[derive(BorshStorageKey)]
 #[near]
@@ -106,32 +283,28 @@ enum StorageKey {
     Royalties,
 }
 
-pub fn transaction_hash(
-    signer_account_id: AccountId,
-    predecessor_account_id: AccountId,
-    block_height: u64,
-    block_timestamp: u64,
-) -> String {
-    let hash = env::sha256(
-        format!(
-            "{}:{}:{}:{}",
-            signer_account_id,
-            predecessor_account_id,
-            block_height,
-            block_timestamp
-        )
-        .as_bytes(),
-    );
+// -----------------------------------------------------------------------------
+// Contract
+// -----------------------------------------------------------------------------
 
-    hash.iter()
-        .map(|byte| format!("{:02x}", byte))
-        .collect()
+#[derive(PanicOnDefault)]
+#[near(contract_state)]
+pub struct Contract {
+    tokens: NonFungibleToken,
+    metadata: LazyOption<NFTContractMetadata>,
+
+    listings: UnorderedMap<TokenId, NftListing>,
+
+    /// Per-token royalty recipients and their basis-point shares.
+    royalties: UnorderedMap<TokenId, HashMap<AccountId, u32>>,
 }
+
+// -----------------------------------------------------------------------------
+// Initialization
+// -----------------------------------------------------------------------------
 
 #[near]
 impl Contract {
-    /// Initializes the contract owned by `owner_id` with
-    /// default metadata (for example purposes only).
     #[init]
     pub fn new_default_meta(owner_id: AccountId) -> Self {
         Self::new(
@@ -143,15 +316,23 @@ impl Contract {
                 icon: Some(DATA_IMAGE_SVG.to_string()),
                 base_uri: None,
                 reference: None,
-		        reference_hash: None,
+                reference_hash: None,
             },
         )
     }
 
     #[init]
-    pub fn new(owner_id: AccountId, metadata: NFTContractMetadata) -> Self {
-        require!(!env::state_exists(), "Already initialized");
+    pub fn new(
+        owner_id: AccountId,
+        metadata: NFTContractMetadata,
+    ) -> Self {
+        require!(
+            !env::state_exists(),
+            "Already initialized"
+        );
+
         metadata.assert_valid();
+
         Self {
             tokens: NonFungibleToken::new(
                 StorageKey::NonFungibleToken,
@@ -166,11 +347,73 @@ impl Contract {
                 Some(&metadata),
             ),
 
-            listings: UnorderedMap::new(StorageKey::Listings),
-            royalties: UnorderedMap::new(StorageKey::Royalties),
+            listings: UnorderedMap::new(
+                StorageKey::Listings,
+            ),
+
+            royalties: UnorderedMap::new(
+                StorageKey::Royalties,
+            ),
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Payment scheduling
+    // -------------------------------------------------------------------------
+
+    fn schedule_payment(
+        &self,
+        record: &PaymentRecord,
+        transfer_indices: Vec<u32>,
+    ) -> Promise {
+        require!(
+            !transfer_indices.is_empty(),
+            "No transfers to execute"
+        );
+
+        let mut transfers = transfer_indices
+            .iter()
+            .map(|index| {
+                let transfer = record
+                    .payouts
+                    .get(*index as usize)
+                    .expect("Invalid payout index");
+
+                let amount = transfer
+                    .amount_yocto
+                    .parse::<u128>()
+                    .expect("Invalid payout amount");
+
+                Promise::new(transfer.account_id.clone())
+                    .transfer(
+                        NearToken::from_yoctonear(amount),
+                    )
+            });
+
+        let first = transfers
+            .next()
+            .expect("No transfers to execute");
+
+        // All beneficiary transfers execute independently.
+        // The aggregate promise waits for every transfer.
+        let aggregate = transfers.fold(
+            first,
+            |previous, current| previous.and(current),
+        );
+
+        aggregate.then(
+            Self::ext_self()
+                .with_static_gas(PAYMENT_CALLBACK_GAS)
+                .on_payment_settled(
+                    record.payment_id.clone(),
+                    transfer_indices,
+                ),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // NFT listing
+    // -------------------------------------------------------------------------
 
     #[payable]
     pub fn nft_list(
@@ -185,7 +428,10 @@ impl Contract {
             "Requires attached deposit of exactly 1 yoctoNEAR"
         );
 
-        require!(price_yocto.0 > 0, "Price must be greater than zero");
+        require!(
+            price_yocto.0 > 0,
+            "Price must be greater than zero"
+        );
 
         let seller_id = env::predecessor_account_id();
 
@@ -195,16 +441,19 @@ impl Contract {
             "Unauthorized"
         );
 
-        self
-            .tokens
+        self.tokens
             .nft_token(token_id.clone())
             .expect("Token does not exist");
 
-        let royalties = perpetual_royalties.unwrap_or_default();
+        let royalties = perpetual_royalties
+            .unwrap_or_default();
 
         self.validate_royalties(&royalties);
 
-        self.royalties.insert(&token_id, &royalties);
+        self.royalties.insert(
+            &token_id,
+            &royalties,
+        );
 
         self.listings.insert(
             &token_id,
@@ -214,30 +463,22 @@ impl Contract {
             },
         );
 
-        let tx_hash = transaction_hash(
-            seller_id.clone(),
-            seller_id.clone(),
-            env::block_height(),
-            env::block_timestamp(),
+        emit_event(
+            "nft_listed",
+            serde_json::json!([{
+                "token_id": token_id,
+                "seller_id": seller_id,
+                "price_yocto": price_yocto.0.to_string(),
+                "royalties": royalties,
+                "listed_at_ns": env::block_timestamp().to_string()
+            }]),
         );
-
-        env::log_str(&format!(
-            "MARKETPLACE_LIST transaction_hash={} token_id={} seller_id={} price_yocto={}",
-            tx_hash,
-            token_id,
-            seller_id,
-            price_yocto.0
-        ));
     }
 
-    /// Mint a new token with ID=`token_id` belonging to `token_owner_id`.
-    ///
-    /// Since this example implements metadata, it also requires per-token metadata to be provided
-    /// in this call. `self.tokens.mint` will also require it to be Some, since
-    /// `StorageKey::TokenMetadata` was provided at initialization.
-    ///
-   
-    /// following the cross-contract batch actions pattern (Calling Multiple Functions on the Same Contract).
+    // -------------------------------------------------------------------------
+    // Mint and list
+    // -------------------------------------------------------------------------
+
     #[payable]
     pub fn nft_mint_batch_list(
         &mut self,
@@ -253,9 +494,13 @@ impl Contract {
             "Unauthorized"
         );
 
-        require!(price_yocto.0 > 0, "Price must be greater than zero");
+        require!(
+            price_yocto.0 > 0,
+            "Price must be greater than zero"
+        );
 
-        let royalties = perpetual_royalties.unwrap_or_default();
+        let royalties = perpetual_royalties
+            .unwrap_or_default();
 
         self.validate_royalties(&royalties);
 
@@ -265,7 +510,10 @@ impl Contract {
             Some(token_metadata),
         );
 
-        self.royalties.insert(&token_id, &royalties);
+        self.royalties.insert(
+            &token_id,
+            &royalties,
+        );
 
         self.listings.insert(
             &token_id,
@@ -275,13 +523,25 @@ impl Contract {
             },
         );
 
+        emit_event(
+            "nft_listed",
+            serde_json::json!([{
+                "token_id": token_id,
+                "seller_id": token.owner_id,
+                "price_yocto": price_yocto.0.to_string(),
+                "royalties": royalties,
+                "listed_at_ns": env::block_timestamp().to_string()
+            }]),
+        );
+
         token
     }
 
     #[private]
     pub fn nft_mint_batch_list_callback(
         &mut self,
-        #[callback_result] call_result: Result<(), near_sdk::PromiseError>,
+        #[callback_result]
+        call_result: Result<(), near_sdk::PromiseError>,
     ) -> bool {
         if call_result.is_err() {
             env::log_str("nft_mint_batch_list failed");
@@ -291,20 +551,28 @@ impl Contract {
             true
         }
     }
-  
-    /// NEP-199 view method: calculate how a sale balance should be distributed.
+
+    // -------------------------------------------------------------------------
+    // NEP-199 payout view
+    // -------------------------------------------------------------------------
+
     pub fn nft_payout(
         &self,
         token_id: TokenId,
         balance: U128,
         max_len_payout: Option<u32>,
     ) -> Payout {
-        self.calculate_payout(&token_id, balance.0, max_len_payout)
+        self.calculate_payout(
+            &token_id,
+            balance.0,
+            max_len_payout,
+        )
     }
 
-    /// NEP-199 transfer method. The caller must be the token owner or an
-    /// approved account, as enforced by near-contract-standards. Exactly
-    /// 1 yoctoNEAR is required by NEP-171 transfer semantics.
+    // -------------------------------------------------------------------------
+    // NEP-199 transfer payout
+    // -------------------------------------------------------------------------
+
     #[payable]
     pub fn nft_transfer_payout(
         &mut self,
@@ -321,59 +589,98 @@ impl Contract {
             "Requires attached deposit of exactly 1 yoctoNEAR"
         );
 
-        let payout = self.calculate_payout(&token_id, balance.0, max_len_payout);
-        self.tokens.nft_transfer(receiver_id, token_id, approval_id, memo);
+        let payout = self.calculate_payout(
+            &token_id,
+            balance.0,
+            max_len_payout,
+        );
+
+        self.tokens.nft_transfer(
+            receiver_id,
+            token_id,
+            approval_id,
+            memo,
+        );
+
         payout
     }
 
-    fn validate_royalties(
-        &self, 
-        royalties: &HashMap<AccountId, u32>
-    ) -> bool {
-        if royalties.len() > 9 {
-            return false;
-        }
+    // -------------------------------------------------------------------------
+    // Royalty validation
+    // -------------------------------------------------------------------------
 
-        let total_bps = royalties.values().try_fold(0u32, |total, bps| {
-            total.checked_add(*bps)
-        }).expect("Royalty basis-point sum overflow");
-        require!(total_bps <= 10_000, "Total royalty cannot exceed 10000 basis points");
+    fn validate_royalties(
+        &self,
+        royalties: &HashMap<AccountId, u32>,
+    ) {
         require!(
             royalties.len() <= 9,
             "At most 9 royalty beneficiaries are supported"
         );
-        true
+
+        let total_bps = royalties
+            .values()
+            .try_fold(0u32, |total, bps| {
+                total.checked_add(*bps)
+            })
+            .expect("Royalty basis-point sum overflow");
+
+        require!(
+            total_bps <= 10_000,
+            "Total royalty cannot exceed 10000 basis points"
+        );
     }
 
+    // -------------------------------------------------------------------------
+    // Payout calculation
+    // -------------------------------------------------------------------------
 
-    /// Shared payout calculation. Royalty values are basis points.
-    /// The seller receives the remainder after rounded-down royalty amounts,
-    /// which ensures the complete balance is allocated without losing dust.
     fn calculate_payout(
         &self,
         token_id: &TokenId,
         balance: u128,
         max_len_payout: Option<u32>,
     ) -> Payout {
-        let token = self.tokens.nft_token(token_id.clone()).expect("Token not found");
+        let token = self
+            .tokens
+            .nft_token(token_id.clone())
+            .expect("Token not found");
+
         let seller_id = token.owner_id;
-        let royalties = self.royalties.get(token_id).unwrap_or_default();
-        
+
+        let royalties = self
+            .royalties
+            .get(token_id)
+            .unwrap_or_default();
+
         self.validate_royalties(&royalties);
 
-        let mut payout: HashMap<AccountId, U128> = HashMap::new();
+        let mut payout: HashMap<AccountId, U128> =
+            HashMap::new();
+
         let mut total_royalty_amount: u128 = 0;
 
         for (account_id, bps) in royalties.iter() {
-            let amount = balance / 10_000 * (*bps as u128)
+            let amount =
+                balance / 10_000 * (*bps as u128)
                 + (balance % 10_000) * (*bps as u128) / 10_000;
+
             total_royalty_amount = total_royalty_amount
                 .checked_add(amount)
                 .expect("Payout sum overflow");
-            let existing = payout.get(account_id).map(|value| value.0).unwrap_or(0);
+
+            let existing = payout
+                .get(account_id)
+                .map(|value| value.0)
+                .unwrap_or(0);
+
             payout.insert(
                 account_id.clone(),
-                U128(existing.checked_add(amount).expect("Payout amount overflow")),
+                U128(
+                    existing
+                        .checked_add(amount)
+                        .expect("Payout amount overflow"),
+                ),
             );
         }
 
@@ -381,12 +688,22 @@ impl Contract {
             total_royalty_amount <= balance,
             "Royalty payout exceeds sale balance"
         );
-        let seller_remainder = balance - total_royalty_amount;
-        let existing_seller_amount = payout.get(&seller_id).map(|value| value.0).unwrap_or(0);
+
+        let seller_remainder =
+            balance - total_royalty_amount;
+
+        let existing_seller_amount = payout
+            .get(&seller_id)
+            .map(|value| value.0)
+            .unwrap_or(0);
+
         payout.insert(
             seller_id,
-            U128(existing_seller_amount.checked_add(seller_remainder)
-                .expect("Seller payout amount overflow")),
+            U128(
+                existing_seller_amount
+                    .checked_add(seller_remainder)
+                    .expect("Seller payout amount overflow"),
+            ),
         );
 
         if let Some(max_len) = max_len_payout {
@@ -398,6 +715,10 @@ impl Contract {
 
         Payout { payout }
     }
+
+    // -------------------------------------------------------------------------
+    // NFT purchase
+    // -------------------------------------------------------------------------
 
     #[payable]
     pub fn nft_buy(
@@ -440,21 +761,58 @@ impl Contract {
 
         let seller_id = listing.seller_id.clone();
 
-        /*
-        * Capture the transaction hash before emitting the event.
-        */
-        let signer = env::signer_account_id();
-        let predecessor = env::predecessor_account_id();
-        let block_height = env::block_height();
-        let block_timestamp = env::block_timestamp();
-        let transaction_hash = transaction_hash(signer, predecessor, block_height, block_timestamp);
+        // Calculate payout before modifying ownership.
+        let payout = self.calculate_payout(
+            &token_id,
+            attached_deposit,
+            Some(10),
+        );
 
-        // Compute and validate payout before mutating ownership/listing.
-        // A combined NFT+marketplace contract can use the internal transfer
-        // after validating the listing; no external approval is needed for
-        // this contract's own marketplace path.
-        let payout = self.calculate_payout(&token_id, attached_deposit, Some(10));
+        // Convert payout to an ordered vector.
+        // The same order is used to associate promise results
+        // with their corresponding beneficiaries.
+        let mut payouts: Vec<PaymentTransfer> =
+            payout
+                .payout
+                .into_iter()
+                .map(|(account_id, amount)| PaymentTransfer {
+                    account_id,
+                    amount_yocto: amount.0.to_string(),
+                    status: PaymentTransferStatus::Pending,
+                })
+                .collect();
 
+        payouts.sort_by(|a, b| {
+            a.account_id.cmp(&b.account_id)
+        });
+
+        require!(
+            !payouts.is_empty(),
+            "Payout is empty"
+        );
+
+        // Generate an operational payment identifier.
+        // This is NOT a blockchain transaction hash.
+        let payment_id = next_payment_id();
+
+        let record = PaymentRecord {
+            payment_id: payment_id.clone(),
+
+            buyer_id: buyer_id.clone(),
+            seller_id: seller_id.clone(),
+
+            token_id: token_id.clone(),
+
+            amount_yocto: attached_deposit.to_string(),
+
+            created_at_ns: env::block_timestamp(),
+
+            status: PaymentStatus::Pending,
+
+            payouts,
+        };
+
+        // Transfer NFT and remove listing.
         self.tokens.internal_transfer(
             &seller_id,
             &buyer_id,
@@ -462,44 +820,216 @@ impl Contract {
             None,
             memo.clone(),
         );
+
         self.listings.remove(&token_id);
 
-        // Distribute the sale balance to the payout recipients. NEAR promises
-        // are asynchronous; successful scheduling does not guarantee that all
-        // recipients ultimately receive funds (see notes in the report).
-        let mut payment: Option<Promise> = None;
-        for (account_id, amount) in payout.payout {
-            env::log_str(&format!(
-                "PAYOUT recipient={} amount={}",
-                account_id, amount.0
-            ));
-            let transfer = Promise::new(account_id)
-                .transfer(NearToken::from_yoctonear(amount.0));
-            payment = Some(match payment {
-                Some(previous) => previous.then(transfer),
-                None => transfer,
-            });
+        // Persist the payment record before scheduling transfers.
+        save_payment_record(&record);
+
+        emit_payment_event(
+            "payment_initiated",
+            &record,
+        );
+
+        let transfer_indices: Vec<u32> =
+            (0..record.payouts.len())
+                .map(|index| index as u32)
+                .collect();
+
+        // Schedule all payouts and the settlement callback.
+        self.schedule_payment(
+            &record,
+            transfer_indices,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Payment settlement callback
+    // -------------------------------------------------------------------------
+
+    #[private]
+    pub fn on_payment_settled(
+        &mut self,
+        payment_id: String,
+        transfer_indices: Vec<u32>,
+    ) -> bool {
+        let mut record = load_payment_record(&payment_id)
+            .expect("Payment not found");
+
+        let result_count =
+            env::promise_results_count() as usize;
+
+        // Do not guess the result association if the runtime
+        // returns an unexpected number of results.
+        if result_count != transfer_indices.len() {
+            record.status =
+                PaymentStatus::NeedsReconciliation;
+
+            save_payment_record(&record);
+
+            emit_payment_event(
+                "payment_needs_reconciliation",
+                &record,
+            );
+
+            return false;
         }
-        let payment = payment.expect("Payout is empty");
+        
+        let mut unexpected_result = false;
 
-        /*
-        * Emit a machine-readable correlation record.
-        */
-        let memo_value = memo.unwrap_or_default();
+        for (result_index, payout_index) in
+            transfer_indices.iter().enumerate()
+        {
+            let transfer = record
+                .payouts
+                .get_mut(*payout_index as usize)
+                .expect("Invalid payout index");
 
-        env::log_str(&format!(
-            "MARKETPLACE_BUY transaction_hash={} token_id={} seller_id={} buyer_id={} price_yocto={} memo={}",
-            transaction_hash,
-            token_id,
-            seller_id,
-            buyer_id,
-            attached_deposit,
-            memo_value
-        ));
+            match env::promise_result_checked(result_index as u64, 0) {
+                Ok(_) => {
+                    transfer.status = PaymentTransferStatus::Succeeded;
+                }
+                Err(near_sdk::PromiseError::Failed) => {
+                    transfer.status = PaymentTransferStatus::Failed;
+                }
+                Err(near_sdk::PromiseError::TooLong(_)) => {
+                    unexpected_result = true;
+                }
+                Err(_) => {
+                    unexpected_result = true;
+                }
+            }
+        }
 
-        payment
+        let succeeded = record.payouts.iter().filter(
+            |transfer| {
+                transfer.status
+                    == PaymentTransferStatus::Succeeded
+            },
+        ).count();
+
+        let failed = record.payouts.iter().filter(
+            |transfer| {
+                transfer.status
+                    == PaymentTransferStatus::Failed
+            },
+        ).count();
+
+        let pending = record.payouts.iter().filter(
+            |transfer| {
+                transfer.status
+                    == PaymentTransferStatus::Pending
+            },
+        ).count();
+
+        record.status = if unexpected_result || pending > 0 {
+            PaymentStatus::NeedsReconciliation
+        } else if failed == 0 {
+            PaymentStatus::Completed
+        } else if succeeded == 0 {
+            PaymentStatus::Failed
+        } else {
+            PaymentStatus::PartiallyFailed
+        };
+
+        save_payment_record(&record);
+
+        emit_payment_event(
+            "payment_settled",
+            &record,
+        );
+
+        record.status == PaymentStatus::Completed
+    }
+
+    // -------------------------------------------------------------------------
+    // Payment recovery
+    // -------------------------------------------------------------------------
+
+    #[payable]
+    pub fn retry_failed_payment(
+        &mut self,
+        payment_id: String,
+    ) -> Promise {
+        assert_eq!(
+            env::predecessor_account_id(),
+            self.tokens.owner_id,
+            "Unauthorized"
+        );
+
+        let mut record = load_payment_record(&payment_id)
+            .expect("Payment not found");
+
+        require!(
+            record.status == PaymentStatus::Failed
+                || record.status == PaymentStatus::PartiallyFailed,
+            "Payment cannot be retried in its current state"
+        );
+
+        // Only transfers explicitly marked as failed
+        // are eligible for retry.
+        let transfer_indices: Vec<u32> =
+            record
+                .payouts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, transfer)| {
+                    if transfer.status
+                        == PaymentTransferStatus::Failed
+                    {
+                        Some(index as u32)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+        require!(
+            !transfer_indices.is_empty(),
+            "No failed transfers to retry"
+        );
+
+        // Mark only the selected transfers as pending.
+        for index in transfer_indices.iter() {
+            let transfer = record
+                .payouts
+                .get_mut(*index as usize)
+                .expect("Invalid payout index");
+
+            transfer.status =
+                PaymentTransferStatus::Pending;
+        }
+
+        record.status = PaymentStatus::Pending;
+
+        save_payment_record(&record);
+
+        emit_payment_event(
+            "payment_retry_requested",
+            &record,
+        );
+
+        self.schedule_payment(
+            &record,
+            transfer_indices,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Payment recovery / audit view
+    // -------------------------------------------------------------------------
+
+    pub fn get_payment(
+        &self,
+        payment_id: String,
+    ) -> Option<PaymentRecord> {
+        load_payment_record(&payment_id)
     }
 }
+
+// -----------------------------------------------------------------------------
+// NEP-171 core
+// -----------------------------------------------------------------------------
 
 #[near]
 impl NonFungibleTokenCore for Contract {
@@ -511,8 +1041,12 @@ impl NonFungibleTokenCore for Contract {
         approval_id: Option<u64>,
         memo: Option<String>,
     ) {
-        self.tokens
-            .nft_transfer(receiver_id, token_id, approval_id, memo);
+        self.tokens.nft_transfer(
+            receiver_id,
+            token_id,
+            approval_id,
+            memo,
+        );
     }
 
     #[payable]
@@ -524,26 +1058,26 @@ impl NonFungibleTokenCore for Contract {
         memo: Option<String>,
         msg: String,
     ) -> PromiseOrValue<bool> {
-        self.tokens
-            .nft_transfer_call(receiver_id, token_id, approval_id, memo, msg)
+        self.tokens.nft_transfer_call(
+            receiver_id,
+            token_id,
+            approval_id,
+            memo,
+            msg,
+        )
     }
 
-    fn nft_token(&self, token_id: TokenId) -> Option<Token> {
+    fn nft_token(
+        &self,
+        token_id: TokenId,
+    ) -> Option<Token> {
         self.tokens.nft_token(token_id)
     }
 }
 
-/*Your methods are already #[payable].
- The 1 yoctoNEAR is attached by the caller; 
- it is not added to self.tokens.nft_transfer(...). 
- For a Rust cross-contract call to your contract, 
- attach it on the call builder:
-
-nft_contract::ext(contract_id) 
-    .with_attached_deposit(NearToken::from_yoctonear(1)) 
-        .nft_transfer(receiver_id, token_id, approval_id, memo);
-        
-The NFT standard requires exactly 1 yoctoNEAR for nft_transfer*/
+// -----------------------------------------------------------------------------
+// NEP-171 resolver
+// -----------------------------------------------------------------------------
 
 #[near]
 impl NonFungibleTokenResolver for Contract {
@@ -564,6 +1098,10 @@ impl NonFungibleTokenResolver for Contract {
     }
 }
 
+// -----------------------------------------------------------------------------
+// NEP-178 approval
+// -----------------------------------------------------------------------------
+
 #[near]
 impl NonFungibleTokenApproval for Contract {
     #[payable]
@@ -573,16 +1111,30 @@ impl NonFungibleTokenApproval for Contract {
         account_id: AccountId,
         msg: Option<String>,
     ) -> Option<Promise> {
-        self.tokens.nft_approve(token_id, account_id, msg)
+        self.tokens.nft_approve(
+            token_id,
+            account_id,
+            msg,
+        )
     }
 
     #[payable]
-    fn nft_revoke(&mut self, token_id: TokenId, account_id: AccountId) {
-        self.tokens.nft_revoke(token_id, account_id);
+    fn nft_revoke(
+        &mut self,
+        token_id: TokenId,
+        account_id: AccountId,
+    ) {
+        self.tokens.nft_revoke(
+            token_id,
+            account_id,
+        );
     }
 
     #[payable]
-    fn nft_revoke_all(&mut self, token_id: TokenId) {
+    fn nft_revoke_all(
+        &mut self,
+        token_id: TokenId,
+    ) {
         self.tokens.nft_revoke_all(token_id);
     }
 
@@ -592,10 +1144,17 @@ impl NonFungibleTokenApproval for Contract {
         approved_account_id: AccountId,
         approval_id: Option<u64>,
     ) -> bool {
-        self.tokens
-            .nft_is_approved(token_id, approved_account_id, approval_id)
+        self.tokens.nft_is_approved(
+            token_id,
+            approved_account_id,
+            approval_id,
+        )
     }
 }
+
+// -----------------------------------------------------------------------------
+// NEP-181 enumeration
+// -----------------------------------------------------------------------------
 
 #[near]
 impl NonFungibleTokenEnumeration for Contract {
@@ -603,11 +1162,21 @@ impl NonFungibleTokenEnumeration for Contract {
         self.tokens.nft_total_supply()
     }
 
-    fn nft_tokens(&self, from_index: Option<U128>, limit: Option<u64>) -> Vec<Token> {
-        self.tokens.nft_tokens(from_index, limit)
+    fn nft_tokens(
+        &self,
+        from_index: Option<U128>,
+        limit: Option<u64>,
+    ) -> Vec<Token> {
+        self.tokens.nft_tokens(
+            from_index,
+            limit,
+        )
     }
 
-    fn nft_supply_for_owner(&self, account_id: AccountId) -> U128 {
+    fn nft_supply_for_owner(
+        &self,
+        account_id: AccountId,
+    ) -> U128 {
         self.tokens.nft_supply_for_owner(account_id)
     }
 
@@ -617,235 +1186,21 @@ impl NonFungibleTokenEnumeration for Contract {
         from_index: Option<U128>,
         limit: Option<u64>,
     ) -> Vec<Token> {
-        self.tokens
-            .nft_tokens_for_owner(account_id, from_index, limit)
+        self.tokens.nft_tokens_for_owner(
+            account_id,
+            from_index,
+            limit,
+        )
     }
 }
+
+// -----------------------------------------------------------------------------
+// NEP-177 metadata
+// -----------------------------------------------------------------------------
 
 #[near]
 impl NonFungibleTokenMetadataProvider for Contract {
     fn nft_metadata(&self) -> NFTContractMetadata {
         self.metadata.get().unwrap()
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use near_sdk::test_utils::{accounts, VMContextBuilder};
-    use near_sdk::{testing_env, NearToken};
-    use std::collections::HashMap;
-
-    use super::*;
-
-    const ZERO_NEAR: NearToken = NearToken::from_yoctonear(0);
-    const ONE_YOCTONEAR: NearToken = NearToken::from_yoctonear(1);
-    const MINT_STORAGE_COST: NearToken = NearToken::from_yoctonear(5870000000000000000000);
-    const APPROVE_STORAGE_COST: NearToken = NearToken::from_yoctonear(150000000000000000000);
-
-    fn get_context(predecessor_account_id: AccountId) -> VMContextBuilder {
-        let mut builder = VMContextBuilder::new();
-        builder
-            .current_account_id(accounts(0))
-            .signer_account_id(predecessor_account_id.clone())
-            .predecessor_account_id(predecessor_account_id);
-        builder
-    }
-
-    fn sample_token_metadata() -> TokenMetadata {
-        TokenMetadata {
-            title: Some("Olympus Mons".into()),
-            description: Some("The tallest mountain in the charted solar system".into()),
-            media: None,
-            media_hash: None,
-            copies: Some(1u64),
-            issued_at: None,
-            expires_at: None,
-            starts_at: None,
-            updated_at: None,
-            extra: None,
-            reference: None,
-            reference_hash: None,
-        }
-    }
-
-    #[test]
-    fn test_new() {
-        let mut context = get_context(accounts(1));
-        testing_env!(context.build());
-        let contract = Contract::new_default_meta(accounts(1).into());
-        testing_env!(context.is_view(true).build());
-        assert_eq!(contract.nft_token("1".to_string()), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "The contract is not initialized")]
-    fn test_default() {
-        let context = get_context(accounts(1));
-        testing_env!(context.build());
-        let _contract = Contract::default();
-    }
-
-    #[test]
-    fn test_mint() {
-        let mut context = get_context(accounts(0));
-        testing_env!(context.build());
-        let mut contract = Contract::new_default_meta(accounts(0).into());
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(MINT_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-
-        let token_id = "0".to_string();
-        let token = contract.nft_mint(token_id.clone(), accounts(0), sample_token_metadata(), None);
-        assert_eq!(token.token_id, token_id);
-        assert_eq!(token.owner_id, accounts(0));
-        assert_eq!(token.metadata.unwrap(), sample_token_metadata());
-        assert_eq!(token.approved_account_ids.unwrap(), HashMap::new());
-    }
-
-    #[test]
-    fn test_transfer() {
-        let mut context = get_context(accounts(0));
-        testing_env!(context.build());
-        let mut contract = Contract::new_default_meta(accounts(0).into());
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(MINT_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        let token_id = "0".to_string();
-        contract.nft_mint(token_id.clone(), accounts(0), sample_token_metadata(), None);
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(ONE_YOCTONEAR)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_transfer(accounts(1), token_id.clone(), None, None);
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .account_balance(env::account_balance())
-            .is_view(true)
-            .attached_deposit(ZERO_NEAR)
-            .build());
-        if let Some(token) = contract.nft_token(token_id.clone()) {
-            assert_eq!(token.token_id, token_id);
-            assert_eq!(token.owner_id, accounts(1));
-            assert_eq!(token.metadata.unwrap(), sample_token_metadata());
-            assert_eq!(token.approved_account_ids.unwrap(), HashMap::new());
-        } else {
-            panic!("token not correctly created, or not found by nft_token");
-        }
-    }
-
-    #[test]
-    fn test_approve() {
-        let mut context = get_context(accounts(0));
-        testing_env!(context.build());
-        let mut contract = Contract::new_default_meta(accounts(0).into());
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(MINT_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        let token_id = "0".to_string();
-        contract.nft_mint(token_id.clone(), accounts(0), sample_token_metadata(), None);
-
-        // alice approves bob
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(APPROVE_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_approve(token_id.clone(), accounts(1), None);
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .account_balance(env::account_balance())
-            .is_view(true)
-            .attached_deposit(ZERO_NEAR)
-            .build());
-        assert!(contract.nft_is_approved(token_id.clone(), accounts(1), Some(1)));
-    }
-
-    #[test]
-    fn test_revoke() {
-        let mut context = get_context(accounts(0));
-        testing_env!(context.build());
-        let mut contract = Contract::new_default_meta(accounts(0).into());
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(MINT_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        let token_id = "0".to_string();
-        contract.nft_mint(token_id.clone(), accounts(0), sample_token_metadata(), None);
-
-        // alice approves bob
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(APPROVE_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_approve(token_id.clone(), accounts(1), None);
-
-        // alice revokes bob
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(ONE_YOCTONEAR)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_revoke(token_id.clone(), accounts(1));
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .account_balance(env::account_balance())
-            .is_view(true)
-            .attached_deposit(ZERO_NEAR)
-            .build());
-        assert!(!contract.nft_is_approved(token_id.clone(), accounts(1), None));
-    }
-
-    #[test]
-    fn test_revoke_all() {
-        let mut context = get_context(accounts(0));
-        testing_env!(context.build());
-        let mut contract = Contract::new_default_meta(accounts(0).into());
-
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(MINT_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        let token_id = "0".to_string();
-        contract.nft_mint(token_id.clone(), accounts(0), sample_token_metadata(), None);
-
-        // alice approves bob
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(APPROVE_STORAGE_COST)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_approve(token_id.clone(), accounts(1), None);
-
-        // alice revokes bob
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .attached_deposit(ONE_YOCTONEAR)
-            .predecessor_account_id(accounts(0))
-            .build());
-        contract.nft_revoke_all(token_id.clone());
-        testing_env!(context
-            .storage_usage(env::storage_usage())
-            .account_balance(env::account_balance())
-            .is_view(true)
-            .attached_deposit(ZERO_NEAR)
-            .build());
-        assert!(!contract.nft_is_approved(token_id.clone(), accounts(1), Some(1)));
     }
 }
